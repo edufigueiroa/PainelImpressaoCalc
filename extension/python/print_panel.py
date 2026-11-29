@@ -1,8 +1,8 @@
-"""Painel de impressão do LibreOffice Calc, no estilo do Excel.
+"""Excel-style print panel for LibreOffice Calc.
 
-Roda dentro do próprio LibreOffice, com as janelas dele, e funciona em Windows, macOS e Linux.
-A prévia vem de uma cópia oculta da planilha exportada para PDF; a página é convertida em imagem
-pelo Draw. A impressão usa o CUPS (lp) quando existe (Linux e macOS) e o LibreOffice no Windows.
+Runs inside LibreOffice itself, using its own windows, on Windows, macOS and Linux.
+The preview comes from a hidden copy of the spreadsheet exported to PDF; each page is turned into
+an image by Draw. Printing uses CUPS (lp) when available (Linux and macOS) and LibreOffice on Windows.
 """
 import os
 import shutil
@@ -18,55 +18,110 @@ from com.sun.star.awt import (XActionListener, XCallback, XItemListener, XTextLi
 from com.sun.star.beans import PropertyValue
 from com.sun.star.document import XDocumentEventListener
 
-VERSION = "1.2.0"
+import print_panel_i18n  # python/pythonpath/print_panel_i18n.py
+
+VERSION = "1.3.0"
 EXTENSION_ID = "local.painelimpressao.calc"
 UPDATE_FEED = "https://raw.githubusercontent.com/edufigueiroa/PainelImpressaoCalc/main/update.xml"
 
-PAPERS = {  # 1/100 mm; o último item é o nome do papel no CUPS
-    "A4": ("A4", "21 x 29,7 cm", 21000, 29700, "A4"),
-    "A3": ("A3", "29,7 x 42 cm", 29700, 42000, "A3"),
-    "A5": ("A5", "14,8 x 21 cm", 14800, 21000, "A5"),
-    "Letter": ("Carta", "21,59 x 27,94 cm", 21590, 27940, "Letter"),
-    "Legal": ("Legal", "21,59 x 35,56 cm", 21590, 35560, "Legal"),
-    "Oficio": ("Ofício", "21,6 x 33 cm", 21600, 33000, "Oficio"),
-}
-MARGINS = {  # cm: esquerda, direita, superior, inferior
-    "normal": ("Margens normais", "Esq. e dir. 1,78 cm · sup. e inf. 1,91 cm", 1.78, 1.78, 1.91, 1.91),
-    "wide": ("Margens largas", "2,54 cm em todos os lados", 2.54, 2.54, 2.54, 2.54),
-    "narrow": ("Margens estreitas", "Esq. e dir. 0,64 cm · sup. e inf. 1,91 cm", 0.64, 0.64, 1.91, 1.91),
-    "custom": ("Margens personalizadas", "Definidas por você"),
-}
-CHOICES = {
-    "scope": [("active", "Imprimir planilha ativa", "Somente a aba atual"),
-              ("all", "Imprimir toda a pasta de trabalho", "Todas as abas"),
-              ("selection", "Imprimir seleção", "Somente as células selecionadas")],
-    "sides": [("one-sided", "Imprimir em um lado", "Apenas um lado da folha"),
-              ("two-sided-long-edge", "Frente e verso (borda longa)", "Vira as páginas na borda longa"),
-              ("two-sided-short-edge", "Frente e verso (borda curta)", "Vira as páginas na borda curta")],
-    "collate": [(True, "Agrupado", "1;2;3   1;2;3   1;2;3"),
-                (False, "Desagrupado", "1;1;1   2;2;2   3;3;3")],
-    "orientation": [(False, "Orientação retrato", "Página em pé"),
-                    (True, "Orientação paisagem", "Página deitada")],
-    "paper": [(k, f"{v[0]}  ({v[1]})", v[1]) for k, v in PAPERS.items()],
-    "margins": [(k, v[0], v[1]) for k, v in MARGINS.items()],
-    "scaling": [("none", "Sem dimensionamento", "Imprime no tamanho real"),
-                ("one", "Ajustar planilha em uma página", "Tudo em uma única página"),
-                ("width", "Ajustar todas as colunas em uma página", "Largura de 1 página"),
-                ("height", "Ajustar todas as linhas em uma página", "Altura de 1 página"),
-                ("percent", "Escala personalizada", "Porcentagem do tamanho real"),
-                ("pages", "Ajustar a páginas", "Número de páginas de largura e altura")],
-}
+_tr = None                    # Translator for the LibreOffice UI language, loaded on first use
 
-WIDTH, HEIGHT = 560, 372      # tamanho inicial da janela, em unidades do LibreOffice (APPFONT)
-LEFT_X, LEFT_W = 8, 176       # coluna das configurações
+
+def setup_translations(ctx):
+    global _tr
+    if _tr is None:
+        _tr = print_panel_i18n.load(ctx, EXTENSION_ID)
+
+
+def t(key, **values):
+    """Text for key in the user's language (see i18n/*.json)."""
+    return _tr.t(key, **values) if _tr else key
+
+
+def tn(key, count, **values):
+    """Singular or plural text for key, depending on count."""
+    return _tr.tn(key, count, **values) if _tr else key
+
+
+def N_(key):
+    """Marks a text key used later through t(), so check_translations.py finds it."""
+    return key
+
+
+PAPERS = {  # name (text key or literal), width and height in 1/100 mm, CUPS media name
+    "A4": ("A4", 21000, 29700, "A4"),
+    "A3": ("A3", 29700, 42000, "A3"),
+    "A5": ("A5", 14800, 21000, "A5"),
+    "Letter": (N_("paper.letter"), 21590, 27940, "Letter"),
+    "Legal": (N_("paper.legal"), 21590, 35560, "Legal"),
+    "Oficio": (N_("paper.oficio"), 21600, 33000, "Oficio"),
+}
+MARGINS = {  # text key, then cm: left, right, top, bottom
+    "normal": (N_("margins.normal"), 1.78, 1.78, 1.91, 1.91),
+    "wide": (N_("margins.wide"), 2.54, 2.54, 2.54, 2.54),
+    "narrow": (N_("margins.narrow"), 0.64, 0.64, 1.91, 1.91),
+    "custom": (N_("margins.custom"),),
+}
+CHOICES = {  # value, text key, tooltip key (None: the tooltip is the same in all languages)
+    "scope": [("active", N_("choice.scope.active"), N_("choice.scope.active.help")),
+              ("all", N_("choice.scope.all"), N_("choice.scope.all.help")),
+              ("selection", N_("choice.scope.selection"), N_("choice.scope.selection.help"))],
+    "sides": [("one-sided", N_("choice.sides.one_sided"), N_("choice.sides.one_sided.help")),
+              ("two-sided-long-edge", N_("choice.sides.long_edge"), N_("choice.sides.long_edge.help")),
+              ("two-sided-short-edge", N_("choice.sides.short_edge"), N_("choice.sides.short_edge.help"))],
+    "collate": [(True, N_("choice.collate.on"), None),
+                (False, N_("choice.collate.off"), None)],
+    "orientation": [(False, N_("choice.orientation.portrait"), N_("choice.orientation.portrait.help")),
+                    (True, N_("choice.orientation.landscape"), N_("choice.orientation.landscape.help"))],
+    "scaling": [("none", N_("choice.scaling.none"), N_("choice.scaling.none.help")),
+                ("one", N_("choice.scaling.one"), N_("choice.scaling.one.help")),
+                ("width", N_("choice.scaling.width"), N_("choice.scaling.width.help")),
+                ("height", N_("choice.scaling.height"), N_("choice.scaling.height.help")),
+                ("percent", N_("choice.scaling.percent"), N_("choice.scaling.percent.help")),
+                ("pages", N_("choice.scaling.pages"), N_("choice.scaling.pages.help"))],
+}
+COLLATE_HELP = {True: "1;2;3   1;2;3   1;2;3", False: "1;1;1   2;2;2   3;3;3"}  # same in all languages
+
+
+def paper_size(width, height, decimals=2, fixed=False):
+    """"21 x 29,7 cm" from sizes in 1/100 mm, in the user's number format."""
+    return t("paper.size", width=_tr.number(width / 1000, decimals, fixed),
+             height=_tr.number(height / 1000, decimals, fixed))
+
+
+def margin_help(key):
+    values = MARGINS[key][1:]
+    if not values:
+        return t("margins.custom.help")
+    left, right, top, bottom = (_tr.number(v) for v in values)
+    if left == right == top == bottom:
+        return t("margins.help_all", all=left)
+    return t("margins.help_sides", left_right=left, top_bottom=top)
+
+
+def choices():
+    """Options of each list box as (value, text, tooltip), in the user's language."""
+    result = {name: [(value, t(key), t(help_key) if help_key else COLLATE_HELP[value])
+                     for value, key, help_key in options]
+              for name, options in CHOICES.items()}
+    result["paper"] = []
+    for key, (name, width, height, _media) in PAPERS.items():
+        size = paper_size(width, height)
+        result["paper"].append((key, f"{t(name)}  ({size})", size))
+    result["margins"] = [(key, t(value[0]), margin_help(key)) for key, value in MARGINS.items()]
+    return result
+
+
+WIDTH, HEIGHT = 560, 372      # initial window size, in LibreOffice units (APPFONT)
+LEFT_X, LEFT_W = 8, 176       # settings column
 PREVIEW_X = LEFT_X + LEFT_W + 10
-BAR_H = 16                    # barra de páginas abaixo da prévia
+BAR_H = 16                    # page bar below the preview
 GAP = 3
 
-_panels = {}                  # um painel aberto por documento
+_panels = {}                  # one open panel per document
 
 
-# ---------------------------------------------------------------- utilidades
+# ---------------------------------------------------------------- utilities
 
 def prop(name, value):
     item = PropertyValue()
@@ -76,7 +131,7 @@ def prop(name, value):
 
 
 def clean_env(keep_locale=False):
-    """Ambiente para programas externos, sem as variáveis internas do LibreOffice."""
+    """Environment for external programs, without LibreOffice's internal variables."""
     env = dict(os.environ)
     for key in ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "URE_BOOTSTRAP", "UNO_PATH",
                 "QT_PLUGIN_PATH", "SAL_USE_VCLPLUGIN", "DYLD_LIBRARY_PATH"):
@@ -87,7 +142,7 @@ def clean_env(keep_locale=False):
 
 
 def tool(name):
-    """Caminho de um comando do CUPS (lp, lpstat, lpoptions). No Windows não existe."""
+    """Path of a CUPS command (lp, lpstat, lpoptions). Does not exist on Windows."""
     if sys.platform.startswith("win"):
         return None
     found = shutil.which(name)
@@ -108,7 +163,7 @@ def run(*args):
 
 
 def list_printers(ctx):
-    """Lista (nome, estado) das impressoras e a padrão. Usa o CUPS se houver, senão o LibreOffice."""
+    """List of (name, state) printers and the default one. Uses CUPS if present, else LibreOffice."""
     lpstat = tool("lpstat")
     if lpstat:
         line = run(lpstat, "-d")
@@ -117,8 +172,8 @@ def list_printers(ctx):
         for row in run(lpstat, "-p").splitlines():
             parts = row.split()
             if len(parts) >= 3 and parts[0] == "printer":
-                states[parts[1]] = ("Indisponível" if "disabled" in row else
-                                    "Imprimindo" if "printing" in row else "Pronta")
+                states[parts[1]] = (t("printer.unavailable") if "disabled" in row else
+                                    t("printer.printing") if "printing" in row else t("printer.ready"))
         names = [n.strip() for n in run(lpstat, "-e").splitlines() if n.strip()]
         if names:
             names.sort(key=lambda n: (n != default, n.lower()))
@@ -127,7 +182,7 @@ def list_printers(ctx):
     names = list(server.getPrinterNames())
     try:
         default = server.getDefaultPrinterName()
-    except Exception:  # noqa: BLE001 - versões antigas não têm este método
+    except Exception:  # noqa: BLE001 - older versions lack this method
         default = names[0] if names else ""
     names.sort(key=lambda n: (n != default, n.lower()))
     return [(n, "") for n in names], default
@@ -144,7 +199,7 @@ def printer_supports_duplex(name):
 
 
 def open_printer_settings():
-    """Abre as configurações de impressoras do sistema."""
+    """Opens the system printer settings."""
     try:
         if sys.platform.startswith("win"):
             os.startfile("ms-settings:printers")  # noqa: S606
@@ -167,10 +222,10 @@ def version_tuple(text):
     return tuple(int(p) for p in str(text).lstrip("v").split(".") if p.isdigit())
 
 
-# ---------------------------------------------------------------- estilos de página
+# ---------------------------------------------------------------- page styles
 
 def own_page_style(doc, sheet):
-    """Devolve um estilo exclusivo da aba, para não alterar as outras abas."""
+    """Returns a page style owned by this sheet only, so other sheets are not changed."""
     family = doc.StyleFamilies.getByName("PageStyles")
     name = sheet.PageStyle
     sheets = doc.Sheets
@@ -199,7 +254,7 @@ def own_page_style(doc, sheet):
 def apply_settings(style, s):
     width, height = s["width"], s["height"]
     if s["paper"] in PAPERS:
-        width, height = PAPERS[s["paper"]][2:4]
+        width, height = PAPERS[s["paper"]][1:3]
     short, long_side = sorted((width, height))
     width, height = (long_side, short) if s["landscape"] else (short, long_side)
     style.IsLandscape = s["landscape"]
@@ -234,11 +289,11 @@ def read_settings(style):
     width, height = style.Width, style.Height
     short, long_side = sorted((width, height))
     paper = next((k for k, v in PAPERS.items()
-                  if abs(v[2] - short) < 60 and abs(v[3] - long_side) < 60), "custom")
+                  if abs(v[1] - short) < 60 and abs(v[2] - long_side) < 60), "custom")
     left, right = style.LeftMargin / 1000, style.RightMargin / 1000
     top, bottom = style.TopMargin / 1000, style.BottomMargin / 1000
-    margin = next((k for k, v in MARGINS.items() if len(v) > 2
-                   and all(abs(a - b) < 0.03 for a, b in zip(v[2:], (left, right, top, bottom)))),
+    margin = next((k for k, v in MARGINS.items() if len(v) > 1
+                   and all(abs(a - b) < 0.03 for a, b in zip(v[1:], (left, right, top, bottom)))),
                   "custom")
     x, y = style.ScaleToPagesX, style.ScaleToPagesY
     percent = style.PageScale or 100
@@ -265,10 +320,10 @@ def read_settings(style):
     }
 
 
-# ---------------------------------------------------------------- ouvintes UNO
+# ---------------------------------------------------------------- UNO listeners
 
 class Callback(unohelper.Base, XCallback):
-    """Executa uma função na linha principal do LibreOffice."""
+    """Runs a function on the LibreOffice main thread."""
     def __init__(self, fn):
         self.fn = fn
 
@@ -277,7 +332,7 @@ class Callback(unohelper.Base, XCallback):
 
 
 class DocumentWatcher(unohelper.Base, XDocumentEventListener):
-    """Fecha o painel quando a planilha é fechada."""
+    """Closes the panel when the spreadsheet is closed."""
     def __init__(self, panel):
         self.panel = panel
 
@@ -328,7 +383,7 @@ class Listener(unohelper.Base, XActionListener, XItemListener, XTextListener,
     def disposing(self, _event): pass
 
 
-# ---------------------------------------------------------------- painel
+# ---------------------------------------------------------------- panel
 
 class Panel:
     def __init__(self, ctx, doc):
@@ -339,14 +394,15 @@ class Panel:
         self.desktop = self.smgr.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
         self.toolkit = self.smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
         self.async_call = self.smgr.createInstanceWithContext("com.sun.star.awt.AsyncCallback", ctx)
-        self.work = tempfile.mkdtemp(prefix="painel-impressao-")
+        self.work = tempfile.mkdtemp(prefix="print-panel-")
         self.listener = Listener(self)
         self.watcher = DocumentWatcher(self)
         self.copy = self.pdf_doc = None
         self.settings = {}
         self.active_sheet = ""
         self.selection = []
-        self.options = {k: list(v) for k, v in CHOICES.items()}
+        self.choices = choices()          # every option of each list box
+        self.options = {k: list(v) for k, v in self.choices.items()}  # options shown now
         self.values = {}
         self.printers = []
         self.page = 0
@@ -359,10 +415,10 @@ class Panel:
         self.dialog = None
         self.cups = bool(tool("lp"))
 
-    # ---- linha principal
+    # ---- main thread
 
     def later(self, fn):
-        """Agenda fn na linha principal (seguro a partir de outras threads)."""
+        """Schedules fn on the main thread (safe from other threads)."""
         if not self.closed:
             self.async_call.addCallback(Callback(fn), None)
 
@@ -371,10 +427,10 @@ class Panel:
         box = self.toolkit.createMessageBox(peer, uno.Enum("com.sun.star.awt.MessageBoxType",
                                                             {"infobox": "INFOBOX", "warningbox": "WARNINGBOX",
                                                              "querybox": "QUERYBOX"}[kind]),
-                                            buttons, "Painel de impressão", text)
+                                            buttons, t("app.title"), text)
         return box.execute()
 
-    # ---- montagem da janela
+    # ---- window construction
 
     def add(self, kind, name, **props):
         model = self.model.createInstance(f"com.sun.star.awt.UnoControl{kind}Model")
@@ -386,7 +442,7 @@ class Panel:
 
     def build(self):
         self.model = self.smgr.createInstanceWithContext("com.sun.star.awt.UnoControlDialogModel", self.ctx)
-        self.model.Title = "Imprimir"
+        self.model.Title = t("dialog.title")
         self.model.Width, self.model.Height = WIDTH, HEIGHT
         self.model.Sizeable = True
         self.model.Closeable = True
@@ -413,54 +469,54 @@ class Panel:
             self.commands[name] = command
 
         self.commands = {}
-        label("title", "Imprimir", bold=True, size=16)
-        button("print", "Imprimir", "print", DefaultButton=True, MultiLine=True, FontWeight=150.0)
-        label("copies_label", "Cópias:", align=2)
+        label("title", t("label.heading"), bold=True, size=16)
+        button("print", t("button.print"), "print", DefaultButton=True, MultiLine=True, FontWeight=150.0)
+        label("copies_label", t("label.copies"), align=2)
         number("copies", 1, 999, value=1)
-        label("printer_label", "Impressora", bold=True, size=11)
+        label("printer_label", t("label.printer"), bold=True, size=11)
         self.add("ListBox", "printer", Dropdown=True, LineCount=12)
-        button("manage", "Gerenciar impressoras…", "manage")
-        label("settings_label", "Configurações", bold=True, size=11)
+        button("manage", t("button.manage_printers"), "manage")
+        label("settings_label", t("label.settings"), bold=True, size=11)
         listbox("scope")
-        label("pages_label", "Páginas:")
-        self.add("Edit", "page_from", HelpText="Primeira página (vazio = desde a primeira)")
-        label("pages_to", "até", align=1)
-        self.add("Edit", "page_to", HelpText="Última página (vazio = até a última)")
+        label("pages_label", t("label.pages"))
+        self.add("Edit", "page_from", HelpText=t("tooltip.page_from"))
+        label("pages_to", t("label.pages_to"), align=1)
+        self.add("Edit", "page_to", HelpText=t("tooltip.page_to"))
         listbox("sides")
         listbox("collate")
         listbox("orientation")
         listbox("paper")
         listbox("margins")
-        for key, text in (("left", "Esquerda"), ("right", "Direita"), ("top", "Superior"), ("bottom", "Inferior")):
-            label(f"{key}_label", text)
+        for key, text_key in (("left", N_("label.margin_left")), ("right", N_("label.margin_right")),
+                              ("top", N_("label.margin_top")), ("bottom", N_("label.margin_bottom"))):
+            label(f"{key}_label", t(text_key))
             number(key, 0, 10, 0.1, 2)
             label(f"{key}_unit", "cm")
         listbox("scaling")
-        label("percent_label", "Escala:")
+        label("percent_label", t("label.scale"))
         number("percent", 10, 400, 5, value=100)
         label("percent_unit", "%")
-        label("fit_x_label", "Largura:")
+        label("fit_x_label", t("label.fit_width"))
         number("fit_x", 0, 99, value=1)
-        label("fit_y_label", "Altura:")
+        label("fit_y_label", t("label.fit_height"))
         number("fit_y", 0, 99, value=0)
         for name in ("fit_x", "fit_x_label", "fit_y", "fit_y_label"):
-            self.model.getByName(name).HelpText = "Número de páginas (0 = automático)"
-        for name, text in (("center_h", "Centralizar na horizontal"), ("center_v", "Centralizar na vertical"),
-                           ("grid", "Imprimir linhas de grade"), ("headings", "Imprimir títulos de linha e coluna"),
-                           ("header_footer", "Cabeçalho e rodapé")):
-            self.add("CheckBox", name, Label=text, State=0)
-        button("apply", "Aplicar na planilha", "apply", HelpText="Guarda estes ajustes na planilha sem imprimir")
-        button("version", f"Versão {VERSION} · Atualizações", "version",
-               HelpText="Procura uma versão nova do painel")
+            self.model.getByName(name).HelpText = t("tooltip.fit_pages")
+        for name, text_key in (("center_h", N_("check.center_h")), ("center_v", N_("check.center_v")),
+                               ("grid", N_("check.grid")), ("headings", N_("check.headings")),
+                               ("header_footer", N_("check.header_footer"))):
+            self.add("CheckBox", name, Label=t(text_key), State=0)
+        button("apply", t("button.apply"), "apply", HelpText=t("tooltip.apply"))
+        button("version", t("button.version", version=VERSION), "version", HelpText=t("tooltip.version"))
 
         self.add("ImageControl", "preview", ScaleImage=True, ScaleMode=1, Border=0,
                  BackgroundColor=0x7F7F7F)
-        button("prev", "<", "prev", HelpText="Página anterior")
-        label("page_label", "Página 0 de 0", align=1)
-        button("next", ">", "next", HelpText="Próxima página")
-        label("status", "Abrindo a planilha…", align=1)
-        button("reload", "Atualizar dados", "reload", HelpText="Recarrega a prévia depois de editar a planilha")
-        button("close", "Fechar", "close")
+        button("prev", "<", "prev", HelpText=t("tooltip.prev"))
+        label("page_label", t("status.page", page=0, total=0), align=1)
+        button("next", ">", "next", HelpText=t("tooltip.next"))
+        label("status", t("status.opening"))  # left-aligned: long messages keep their start
+        button("reload", t("button.reload"), "reload", HelpText=t("tooltip.reload"))
+        button("close", t("button.close"), "close")
 
         self.dialog = self.smgr.createInstanceWithContext("com.sun.star.awt.UnoControlDialog", self.ctx)
         self.dialog.setModel(self.model)
@@ -468,7 +524,7 @@ class Panel:
             control = self.dialog.getControl(name)
             control.setActionCommand(command)
             control.addActionListener(self.listener)
-        for name in ("printer", *CHOICES):
+        for name in ("printer", *self.choices):
             self.dialog.getControl(name).addItemListener(self.listener)
         for name in ("center_h", "center_v", "grid", "headings", "header_footer"):
             self.dialog.getControl(name).addItemListener(self.listener)
@@ -486,7 +542,7 @@ class Panel:
         model.PositionX, model.PositionY, model.Width, model.Height = int(x), int(y), int(w), int(h)
 
     def layout_left(self):
-        """Empilha as linhas da coluna esquerda, pulando as que estão ocultas."""
+        """Stacks the rows of the left column, skipping hidden ones."""
         W = LEFT_W
         margin_custom = self.values.get("margins") == "custom"
         scaling = self.values.get("scaling")
@@ -531,7 +587,7 @@ class Panel:
                 y += height + GAP
 
     def relayout(self):
-        """Ajusta a prévia e a barra inferior ao tamanho atual da janela."""
+        """Fits the preview and the bottom bar to the current window size."""
         width, height = self.model.Width, self.model.Height
         if self.dialog is not None and self.dialog.getPeer():
             size = self.dialog.getPosSize()
@@ -551,7 +607,7 @@ class Panel:
         if self.page_count and self.dialog is not None and self.dialog.getPeer():
             self.schedule_page()
 
-    # ---- valores dos controles
+    # ---- control values
 
     def ctl(self, name):
         return self.dialog.getControl(name)
@@ -589,7 +645,9 @@ class Panel:
         self.model.getByName(name).State = 1 if on else 0
 
     def set_status(self, text):
-        self.model.getByName("status").Label = text
+        status = self.model.getByName("status")
+        status.Label = text
+        status.HelpText = text  # the full message, when it is too long for the bar
 
     def enable(self, on):
         for name in ("printer", "scope", "page_from", "page_to", "sides", "collate", "orientation", "paper",
@@ -600,7 +658,7 @@ class Panel:
         if on:
             self.model.getByName("print").Enabled = bool(self.values.get("printer"))
 
-    # ---- ciclo de vida
+    # ---- life cycle
 
     def open(self):
         self.build()
@@ -622,18 +680,19 @@ class Panel:
             self.settings = dict(s)
             self.open_copy()
         except Exception as error:  # noqa: BLE001
-            self.message(f"Não foi possível abrir o painel: {error}", "warningbox")
+            self.message(t("error.open_panel", error=error), "warningbox")
             self.close()
             return
-        title = self.doc.Title or "Planilha"
-        self.model.Title = f"Imprimir - {title} ({self.active_sheet})"
+        title = self.doc.Title or t("document.untitled")
+        self.model.Title = t("dialog.title_document", document=title, sheet=self.active_sheet)
         self.title_text = title
-        scope = [o for o in CHOICES["scope"] if o[0] != "selection" or self.selection]
+        scope = [o for o in self.choices["scope"] if o[0] != "selection" or self.selection]
         self.set_options("scope", scope)
         if s["paper"] == "custom":
             short, long_side = sorted((s["width"], s["height"]))
-            size = f"{short / 1000:.1f} x {long_side / 1000:.1f} cm".replace(".", ",")
-            self.set_options("paper", CHOICES["paper"] + [("custom", f"Tamanho atual  ({size})", size)])
+            size = paper_size(short, long_side, 1, fixed=True)
+            self.set_options("paper", self.choices["paper"]
+                             + [("custom", f"{t('paper.current_size')}  ({size})", size)])
         self.set_choice("scope", "active")
         self.set_choice("collate", True)
         self.set_choice("orientation", s["landscape"])
@@ -681,14 +740,14 @@ class Panel:
         except Exception:  # noqa: BLE001
             self.dialog.setFocus()
 
-    # ---- impressoras
+    # ---- printers
 
     def load_printers(self):
         printers, default = list_printers(self.ctx)
         self.printers = printers
         options = [(n, n.replace("_", " ") + (f"  —  {state}" if state else ""), state) for n, state in printers]
         if not options:
-            options = [("", "Nenhuma impressora instalada", "Instale uma impressora no sistema")]
+            options = [("", t("printer.none"), t("printer.none.help"))]
         self.options["printer"] = options
         self.model.getByName("printer").StringItemList = tuple(t for _, t, _ in options)
         names = [n for n, _ in printers]
@@ -699,13 +758,13 @@ class Panel:
         name = self.values.get("printer")
         duplex = bool(name) and printer_supports_duplex(name)
         current = self.values.get("sides", "one-sided")
-        sides = CHOICES["sides"] if duplex else CHOICES["sides"][:1]
+        sides = self.choices["sides"] if duplex else self.choices["sides"][:1]
         self.set_options("sides", sides)
         self.set_choice("sides", current if duplex else "one-sided")
         if not self.cups:
-            self.model.getByName("sides").HelpText = "Frente e verso: use as preferências da impressora no sistema"
+            self.model.getByName("sides").HelpText = t("tooltip.duplex_system")
 
-    # ---- eventos
+    # ---- events
 
     def on_action(self, command):
         if command == "close":
@@ -726,7 +785,7 @@ class Panel:
             self.print_document()
         elif command == "apply":
             self.guard(lambda: (self.apply_to_document(self.collect()),
-                                self.set_status("Ajustes salvos na planilha. Salve o arquivo para mantê-los.")))
+                                self.set_status(t("status.applied"))))
         elif command == "reload":
             self.guard(lambda: (self.capture_selection(), self.open_copy(), self.render_now()))
 
@@ -738,19 +797,19 @@ class Panel:
             self.on_printer_changed()
             self.enable(True)
             return
-        if name in CHOICES:
+        if name in self.choices:
             self.read_choice(name)
             if name == "margins" and self.values["margins"] in MARGINS and self.values["margins"] != "custom":
-                for key, value in zip(("left", "right", "top", "bottom"), MARGINS[self.values["margins"]][2:]):
+                for key, value in zip(("left", "right", "top", "bottom"), MARGINS[self.values["margins"]][1:]):
                     self.set_num(key, value)
             if name in ("margins", "scaling"):
                 self.layout_left()
             if name in ("sides", "collate"):
-                return  # não muda a prévia
+                return  # does not change the preview
         self.schedule()
 
     def schedule(self):
-        self.set_status("Atualizando…")
+        self.set_status(t("status.updating"))
         if self.timer:
             self.timer.cancel()
         self.timer = threading.Timer(0.35, lambda: self.later(self.render_now))
@@ -768,10 +827,10 @@ class Panel:
         try:
             fn()
         except Exception as error:  # noqa: BLE001
-            self.set_status("Falhou")
+            self.set_status(t("status.failed"))
             self.message(str(error), "warningbox")
 
-    # ---- planilha e prévia
+    # ---- spreadsheet and preview
 
     def capture_selection(self):
         self.selection = []
@@ -788,7 +847,7 @@ class Panel:
                 self.copy.close(True)
             except Exception:  # noqa: BLE001
                 pass
-        source = os.path.join(self.work, "copia.ods")
+        source = os.path.join(self.work, "copy.ods")
         self.doc.storeToURL(uno.systemPathToFileUrl(source), (prop("FilterName", "calc8"),))
         self.copy = self.desktop.loadComponentFromURL(
             uno.systemPathToFileUrl(source), "_blank", 0,
@@ -835,7 +894,7 @@ class Panel:
 
     def new_file(self, extension):
         self.counter += 1
-        path = os.path.join(self.work, f"previa_{self.counter}.{extension}")
+        path = os.path.join(self.work, f"preview_{self.counter}.{extension}")
         self.files.append(path)
         while len(self.files) > 6:
             try:
@@ -845,7 +904,7 @@ class Panel:
         return path
 
     def render(self, s):
-        """Gera o PDF da cópia com os ajustes e abre no Draw para virar imagem."""
+        """Exports the copy to PDF with the settings and opens it in Draw to make images."""
         sheets = self.copy.Sheets
         if s["scope"] == "all":
             names = {sheets.getByIndex(i).PageStyle for i in range(sheets.Count)}
@@ -880,21 +939,21 @@ class Panel:
         try:
             self.render(self.collect())
         except Exception as error:  # noqa: BLE001
-            self.set_status("Falhou")
-            self.message(f"Não foi possível gerar a prévia: {error}", "warningbox")
+            self.set_status(t("status.failed"))
+            self.message(t("error.preview", error=error), "warningbox")
             return
         self.page_count = self.pdf_doc.DrawPages.Count
         self.page = min(self.page, max(0, self.page_count - 1))
-        pages = f"{self.page_count} página{'s' if self.page_count != 1 else ''}"
+        pages = tn("status.pages", self.page_count)
         self.set_status(pages)
-        self.model.getByName("print").Label = f"Imprimir\n{pages}"
+        self.model.getByName("print").Label = t("button.print_pages", pages=pages)
         self.show_page()
 
     def show_page(self):
         if self.closed or self.pdf_doc is None:
             return
         count = self.page_count
-        self.model.getByName("page_label").Label = f"Página {self.page + 1 if count else 0} de {count}"
+        self.model.getByName("page_label").Label = t("status.page", page=self.page + 1 if count else 0, total=count)
         self.model.getByName("prev").Enabled = self.page > 0
         self.model.getByName("next").Enabled = self.page < count - 1
         if not count:
@@ -923,7 +982,7 @@ class Panel:
             apply_settings(own_page_style(self.doc, sheets.getByName(self.active_sheet)), s)
         self.doc.setModified(True)
 
-    # ---- impressão
+    # ---- printing
 
     def page_range(self):
         def parse(name):
@@ -932,9 +991,9 @@ class Panel:
         first, last = parse("page_from"), parse("page_to")
         total = self.page_count
         if first and last and first > last:
-            raise ValueError("A página inicial é maior que a final.")
+            raise ValueError(t("error.first_after_last"))
         if first > total or last > total:
-            raise ValueError(f"O documento tem {total} página(s).")
+            raise ValueError(tn("error.page_count", total))
         return f"{first or 1}-{last or total}" if (first or last) else ""
 
     def print_document(self):
@@ -947,7 +1006,7 @@ class Panel:
             self.message(str(error), "warningbox")
             return
         s = self.collect()
-        self.set_status("Enviando…")
+        self.set_status(t("status.sending"))
         try:
             path = self.render(s)
             self.apply_to_document(s)
@@ -958,37 +1017,37 @@ class Panel:
             else:
                 self.print_office(printer, copies, collate, pages)
         except Exception as error:  # noqa: BLE001
-            self.set_status("Falhou")
-            self.message(f"Não foi possível imprimir: {error}", "warningbox")
+            self.set_status(t("status.failed"))
+            self.message(t("error.print", error=error), "warningbox")
             return
-        self.set_status(f"Enviado para {printer.replace('_', ' ')}.")
+        self.set_status(t("status.sent", printer=printer.replace("_", " ")))
 
     def print_cups(self, path, printer, copies, collate, pages, s):
-        args = [tool("lp"), "-d", printer, "-n", str(copies), "-t", getattr(self, "title_text", "Planilha"),
+        args = [tool("lp"), "-d", printer, "-n", str(copies), "-t", getattr(self, "title_text", t("document.untitled")),
                 "-o", f"sides={self.read_choice('sides')}",
                 "-o", f"collate={'true' if collate else 'false'}"]
         if s["paper"] in PAPERS:
-            args += ["-o", f"media={PAPERS[s['paper']][4]}"]
+            args += ["-o", f"media={PAPERS[s['paper']][3]}"]
         if pages:
             args += ["-P", pages]
         args += ["--", path]
         result = subprocess.run(args, env=clean_env(), capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "A impressora recusou o trabalho.")
+            raise RuntimeError(result.stderr.strip() or t("error.printer_refused"))
 
     def print_office(self, printer, copies, collate, pages):
-        """Imprime o PDF da prévia pelo próprio LibreOffice (Windows ou sem CUPS)."""
+        """Prints the preview PDF through LibreOffice itself (Windows, or no CUPS)."""
         self.pdf_doc.setPrinter((prop("Name", printer),))
         options = [prop("CopyCount", copies), prop("Collate", collate), prop("Wait", True)]
         if pages:
             options.append(prop("Pages", pages))
         self.pdf_doc.print(tuple(options))
 
-    # ---- atualizações
+    # ---- updates
 
     def check_updates(self):
         self.model.getByName("version").Enabled = False
-        self.model.getByName("version").Label = "Procurando…"
+        self.model.getByName("version").Label = t("button.version_searching")
 
         def work():
             try:
@@ -1010,29 +1069,28 @@ class Panel:
     def update_result(self, kind, latest):
         button = self.model.getByName("version")
         button.Enabled = True
-        button.Label = f"Versão {VERSION} · Atualizações"
+        button.Label = t("button.version", version=VERSION)
         if kind == "current":
-            button.Label = f"Versão {VERSION} · Atualizado"
+            button.Label = t("button.version_current", version=VERSION)
         elif kind == "error":
-            self.message("Não foi possível consultar as atualizações. Confira a internet.", "warningbox")
+            self.message(t("error.updates"), "warningbox")
         else:
-            answer = self.message(
-                f"Há uma versão nova: {latest}.\nVersão instalada: {VERSION}.\n\n"
-                "Abrir o Gerenciador de extensões? Lá, clique em \"Verificar atualizações\" e depois em "
-                "\"Instalar\".", "querybox", 3)  # 3 = Sim/Não
-            if answer == 2:  # Sim
+            answer = self.message(t("update.available", latest=latest, version=VERSION),
+                                  "querybox", 3)  # 3 = Yes/No
+            if answer == 2:  # Yes
                 frame = self.doc.CurrentController.Frame
                 helper = self.smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", self.ctx)
                 helper.executeDispatch(frame, ".uno:ExtensionManager", "", 0, ())
 
 
-# ---------------------------------------------------------------- comandos do menu e da barra
+# ---------------------------------------------------------------- menu and toolbar commands
 
-def ajustar_largura(*_args):
-    """Faz todas as colunas da aba atual caberem na largura de uma página."""
-    doc = XSCRIPTCONTEXT.getDocument()  # noqa: F821 - fornecido pelo LibreOffice
+def fit_columns_to_width(*_args):
+    """Makes all columns of the current sheet fit the width of one page."""
+    doc = XSCRIPTCONTEXT.getDocument()  # noqa: F821 - provided by LibreOffice
     if not doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
         return
+    setup_translations(XSCRIPTCONTEXT.getComponentContext())  # noqa: F821
     controller = doc.CurrentController
     style = own_page_style(doc, controller.ActiveSheet)
     style.ScaleToPages = 0
@@ -1041,7 +1099,7 @@ def ajustar_largura(*_args):
     doc.setModified(True)
     try:
         indicator = controller.Frame.createStatusIndicator()
-        indicator.start("Colunas ajustadas à largura de 1 página", 1)
+        indicator.start(t("status.columns_fitted"), 1)
         timer = threading.Timer(4, indicator.end)
         timer.daemon = True
         timer.start()
@@ -1049,12 +1107,13 @@ def ajustar_largura(*_args):
         pass
 
 
-def abrir_painel(*_args):
-    """Abre o painel de impressão com prévia em tempo real."""
+def open_panel(*_args):
+    """Opens the print panel with a live preview."""
     ctx = XSCRIPTCONTEXT.getComponentContext()  # noqa: F821
     doc = XSCRIPTCONTEXT.getDocument()  # noqa: F821
     if not doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
         return
+    setup_translations(ctx)
     key = str(doc.RuntimeUID)
     if key in _panels:
         _panels[key].to_front()
@@ -1068,4 +1127,4 @@ def abrir_painel(*_args):
         raise
 
 
-g_exportedScripts = (ajustar_largura, abrir_painel)
+g_exportedScripts = (fit_columns_to_width, open_panel)

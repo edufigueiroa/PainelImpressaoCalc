@@ -1,13 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Template: build.py fills in the version, the per-language names and the description files. -->
 <description xmlns="http://openoffice.org/extensions/description/2006" xmlns:d="http://openoffice.org/extensions/description/2006" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:l="http://libreoffice.org/extensions/description/2011">
-  <identifier value="local.painelimpressao.calc"/>
-  <version value="1.2.0"/>
+  <identifier value="{{extension_id}}"/>
+  <version value="{{version}}"/>
   <display-name>
-    <name lang="pt-BR">Painel de impressão do Calc</name>
+{{names:extension.name}}
   </display-name>
   <publisher>
-    <name xlink:href="https://github.com/edufigueiroa/PainelImpressaoCalc" lang="pt-BR">PainelImpressaoCalc no GitHub</name>
+{{publisher:extension.publisher}}
   </publisher>
+  <extension-description>
+{{descriptions}}
+  </extension-description>
   <dependencies>
     <l:LibreOffice-minimal-version value="7.0" d:name="LibreOffice 7.0"/>
   </dependencies>
